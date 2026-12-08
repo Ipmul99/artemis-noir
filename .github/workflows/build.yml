@@ -336,6 +336,34 @@ jobs:
           PYEOF
           python3 /tmp/apply_momentum_fix.py
 
+      - name: Zeiger-Drehung nur fuers Touchpad
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          cat > /tmp/apply_mouse_rotation_fix.py <<'PYEOF'
+          import re, sys
+          path = "app/src/main/java/com/limelight/Game.java"
+          src = open(path, encoding="utf-8").read()
+          pattern = re.compile(r"(?P<indent>[ \t]*)int rotationQuarters = getTouchpadRotationQuarters\(\);\n")
+          def repl(m):
+              i = m.group("indent")
+              lines = [
+                  "// Only rotate touchpads (e.g. Book Cover Keyboard), never a regular mouse",
+                  "InputDevice rotationDevice = event.getDevice();",
+                  "String rotationDeviceName = (rotationDevice != null && rotationDevice.getName() != null) ? rotationDevice.getName().toLowerCase() : \"\";",
+                  "boolean rotationFromTouchpad = (rotationDevice != null && rotationDevice.supportsSource(InputDevice.SOURCE_TOUCHPAD)) ||",
+                  "        (event.getSource() & InputDevice.SOURCE_CLASS_POSITION) != 0 ||",
+                  "        rotationDeviceName.contains(\"touchpad\") || rotationDeviceName.contains(\"book cover\");",
+                  "int rotationQuarters = rotationFromTouchpad ? getTouchpadRotationQuarters() : 0;",
+              ]
+              return "\n".join(i + l for l in lines) + "\n"
+          src, n = pattern.subn(repl, src)
+          if n != 1:
+              sys.exit(f"Maus-Rotation-Fix: Stelle {n}x gefunden statt 1x")
+          open(path, "w", encoding="utf-8").write(src)
+          print("Maus-Rotation-Fix angewendet")
+          PYEOF
+          python3 /tmp/apply_mouse_rotation_fix.py
+
       - name: App-Namen und Version setzen
         if: steps.check.outputs.skip != 'true'
         run: |
@@ -388,4 +416,4 @@ jobs:
           gh release create "$TAG" "../artemis-scrollfix-$VERSION_NAME-arm64-v8a.apk" \
             --repo "${{ github.repository }}" \
             --title "Artemis Scrollfix $VERSION_NAME" \
-            --notes "Artemis Noir von 7tg (Stand $(git rev-parse --short=7 HEAD)) mit Touchpad-Scroll-Fix, Maus-Empfindlichkeit und Scroll-Schwung."
+            --notes "Artemis Noir von 7tg (Stand $(git rev-parse --short=7 HEAD)) mit Touchpad-Scroll-Fix, Maus-Empfindlichkeit, Scroll-Schwung und Zeiger-Drehung nur fuers Touchpad."
