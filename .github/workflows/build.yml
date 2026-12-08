@@ -79,6 +79,52 @@ jobs:
           PYEOF
           python3 /tmp/apply_scroll_fix.py
 
+      - name: Maus-Empfindlichkeit einbauen
+        run: |
+          cat > /tmp/apply_speed_fix.py <<'PYEOF'
+          import re, sys
+          path = "app/src/main/java/com/limelight/Game.java"
+          src = open(path, encoding="utf-8").read()
+          
+          field_anchor = "    private int displayRotationQuarters;\n"
+          if src.count(field_anchor) != 1:
+              sys.exit("Speed-Fix: Feld-Anker nicht eindeutig gefunden")
+          src = src.replace(field_anchor, field_anchor + "    private float touchpadMoveRestX, touchpadMoveRestY;\n")
+          
+          pattern = re.compile(
+              r"(?P<block>(?P<indent>[ \t]*)if \(rotationQuarters != 0\) \{\s*\n"
+              r"[ \t]*short rotatedDeltaX = MouseDeltaRotator\.rotatedX\(rotationQuarters, deltaX, deltaY\);\s*\n"
+              r"[ \t]*deltaY = MouseDeltaRotator\.rotatedY\(rotationQuarters, deltaX, deltaY\);\s*\n"
+              r"[ \t]*deltaX = rotatedDeltaX;\s*\n"
+              r"[ \t]*\}\n)")
+          
+          def repl(m):
+              i = m.group("indent")
+              lines = [
+                  "",
+                  "// Apply the trackpad sensitivity sliders to touchpads (e.g. Book Cover Keyboard)",
+                  "InputDevice moveDevice = event.getDevice();",
+                  "boolean moveFromTouchpad = (moveDevice != null && moveDevice.supportsSource(InputDevice.SOURCE_TOUCHPAD)) ||",
+                  "        (event.getSource() & InputDevice.SOURCE_CLASS_POSITION) != 0;",
+                  "if (moveFromTouchpad && (prefConfig.trackpadSensitivityX != 100 || prefConfig.trackpadSensitivityY != 100)) {",
+                  "    touchpadMoveRestX += deltaX * prefConfig.trackpadSensitivityX / 100.0f;",
+                  "    touchpadMoveRestY += deltaY * prefConfig.trackpadSensitivityY / 100.0f;",
+                  "    deltaX = (short) touchpadMoveRestX;",
+                  "    deltaY = (short) touchpadMoveRestY;",
+                  "    touchpadMoveRestX -= deltaX;",
+                  "    touchpadMoveRestY -= deltaY;",
+                  "}",
+              ]
+              return m.group("block") + "\n".join((i + l) if l else "" for l in lines) + "\n"
+          
+          src, n = pattern.subn(repl, src)
+          if n != 1:
+              sys.exit(f"Speed-Fix: Stelle {n}x gefunden statt 1x")
+          open(path, "w", encoding="utf-8").write(src)
+          print("Speed-Fix angewendet")
+          PYEOF
+          python3 /tmp/apply_speed_fix.py
+
       - name: App-Namen setzen
         run: sed -i 's/"Diana/"Artemis Scrollfix/g' app/build.gradle && grep -n "Artemis Scrollfix" app/build.gradle
 
