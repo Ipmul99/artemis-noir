@@ -242,15 +242,19 @@ jobs:
           '''    private int displayRotationQuarters;
           
               // Touchpad scroll momentum (keeps scrolling after a fast two-finger swipe)
-              private static final long SCROLL_MOMENTUM_START_DELAY_MS = 60;
-              private static final long SCROLL_MOMENTUM_FRAME_MS = 16;
-              private static final float SCROLL_MOMENTUM_FRICTION = 0.93f;
+              private static final long SCROLL_MOMENTUM_START_DELAY_MS = 35;
+              private static final long SCROLL_MOMENTUM_FRAME_MS = 8;
+              private static final long SCROLL_MOMENTUM_WINDOW_MS = 50;
+              private static final float SCROLL_MOMENTUM_FRICTION = 0.965f; // per 8 ms frame
               private static final float SCROLL_MOMENTUM_MIN_SPEED = 0.01f; // notches per ms
               private static final float SCROLL_MOMENTUM_MAX_SPEED = 0.6f;  // notches per ms
               private final Handler scrollMomentumHandler = new Handler(Looper.getMainLooper());
+              private final long[] scrollHistTime = new long[16];
+              private final float[] scrollHistX = new float[16];
+              private final float[] scrollHistY = new float[16];
+              private int scrollHistCount, scrollHistPos;
               private float scrollMomentumVX, scrollMomentumVY;
               private float scrollMomentumRestX, scrollMomentumRestY;
-              private long lastTouchpadScrollTime;
           
               private void stopScrollMomentum() {
                   scrollMomentumHandler.removeCallbacks(scrollMomentumStarter);
@@ -259,17 +263,17 @@ jobs:
           
               private void trackScrollMomentum(float hScroll, float vScroll, long eventTime) {
                   stopScrollMomentum();
-                  long dt = eventTime - lastTouchpadScrollTime;
-                  lastTouchpadScrollTime = eventTime;
-                  if (dt <= 0 || dt > 100) {
-                      dt = SCROLL_MOMENTUM_FRAME_MS;
-                      scrollMomentumVX = 0;
-                      scrollMomentumVY = 0;
+                  if (scrollHistCount > 0) {
+                      int last = (scrollHistPos + 15) % 16;
+                      if (eventTime - scrollHistTime[last] > 100) {
+                          scrollHistCount = 0; // new gesture
+                      }
                   }
-                  float vx = hScroll / dt;
-                  float vy = vScroll / dt;
-                  scrollMomentumVX = scrollMomentumVX * 0.6f + vx * 0.4f;
-                  scrollMomentumVY = scrollMomentumVY * 0.6f + vy * 0.4f;
+                  scrollHistTime[scrollHistPos] = eventTime;
+                  scrollHistX[scrollHistPos] = hScroll;
+                  scrollHistY[scrollHistPos] = vScroll;
+                  scrollHistPos = (scrollHistPos + 1) % 16;
+                  if (scrollHistCount < 16) scrollHistCount++;
                   if (prefConfig.touchpadScrollMomentum) {
                       scrollMomentumHandler.postDelayed(scrollMomentumStarter, SCROLL_MOMENTUM_START_DELAY_MS);
                   }
@@ -278,6 +282,33 @@ jobs:
               private final Runnable scrollMomentumStarter = new Runnable() {
                   @Override
                   public void run() {
+                      if (scrollHistCount < 2) {
+                          return;
+                      }
+                      // Average speed over the last ~50 ms of the swipe
+                      int last = (scrollHistPos + 15) % 16;
+                      long newest = scrollHistTime[last];
+                      long oldest = newest;
+                      float sumX = 0, sumY = 0;
+                      int used = 0;
+                      for (int k = 0; k < scrollHistCount; k++) {
+                          int idx = (last - k + 16) % 16;
+                          if (newest - scrollHistTime[idx] > SCROLL_MOMENTUM_WINDOW_MS) break;
+                          sumX += scrollHistX[idx];
+                          sumY += scrollHistY[idx];
+                          oldest = scrollHistTime[idx];
+                          used++;
+                      }
+                      if (used < 2) {
+                          return;
+                      }
+                      // The oldest sample covers the interval before it, so add one average interval
+                      float span = (newest - oldest) * (float) used / (used - 1);
+                      if (span < SCROLL_MOMENTUM_FRAME_MS) span = SCROLL_MOMENTUM_FRAME_MS;
+                      scrollMomentumVX = sumX / span;
+                      scrollMomentumVY = sumY / span;
+                      scrollHistCount = 0;
+          
                       float speed = (float) Math.sqrt(scrollMomentumVX * scrollMomentumVX + scrollMomentumVY * scrollMomentumVY);
                       if (speed < SCROLL_MOMENTUM_MIN_SPEED) {
                           return;
@@ -310,7 +341,7 @@ jobs:
                       scrollMomentumVX *= SCROLL_MOMENTUM_FRICTION;
                       scrollMomentumVY *= SCROLL_MOMENTUM_FRICTION;
                       float speed = (float) Math.sqrt(scrollMomentumVX * scrollMomentumVX + scrollMomentumVY * scrollMomentumVY);
-                      if (speed * SCROLL_MOMENTUM_FRAME_MS * 120 >= 1.0f) {
+                      if (speed * SCROLL_MOMENTUM_FRAME_MS * 120 >= 0.5f) {
                           scrollMomentumHandler.postDelayed(this, SCROLL_MOMENTUM_FRAME_MS);
                       }
                   }
