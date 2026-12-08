@@ -65,9 +65,17 @@ jobs:
                   "    vScroll = ry;",
                   "}",
                   "",
+                  "// Scroll acceleration for touchpads: slow swipes stay precise, fast swipes go further",
+                  "if (scrollFromTouchpad) {",
+                  "    float scrollSpeed = (float) Math.sqrt(hScroll * hScroll + vScroll * vScroll);",
+                  "    float scrollBoost = 1.0f + 2.0f * Math.min(scrollSpeed, 2.5f);",
+                  "    hScroll *= scrollBoost;",
+                  "    vScroll *= scrollBoost;",
+                  "}",
+                  "",
                   "// Send the vertical and horizontal scroll packets",
-                  "conn.sendMouseHighResScroll((short)(vScroll * 120));",
-                  "conn.sendMouseHighResHScroll((short)(hScroll * 120));",
+                  "conn.sendMouseHighResScroll((short) Math.max(-32767, Math.min(32767, vScroll * 120)));",
+                  "conn.sendMouseHighResHScroll((short) Math.max(-32767, Math.min(32767, hScroll * 120)));",
               ]
               return "\n".join((i + l) if l else "" for l in lines)
           
