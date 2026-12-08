@@ -2,12 +2,12 @@ name: Artemis Scrollfix bauen
 
 # Baut das aktuelle Artemis Noir von 7tg mit Scroll-Fix, Maus-Empfindlichkeit
 # und Scroll-Schwung und veroeffentlicht es als Release (fuer Obtainium).
-# Laeuft jeden Montag automatisch und baut nur, wenn sich etwas geaendert hat.
+# Laeuft jeden Tag automatisch und baut nur, wenn sich etwas geaendert hat.
 
 on:
   workflow_dispatch:
   schedule:
-    - cron: '23 4 * * 1'
+    - cron: '23 4 * * *'
 
 permissions:
   contents: write
