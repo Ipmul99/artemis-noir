@@ -1,31 +1,83 @@
 name: Artemis Scrollfix bauen
 
+# Baut das aktuelle Artemis Noir von 7tg mit Scroll-Fix, Maus-Empfindlichkeit
+# und Scroll-Schwung und veroeffentlicht es als Release (fuer Obtainium).
+# Laeuft jeden Montag automatisch und baut nur, wenn sich etwas geaendert hat.
+
 on:
   workflow_dispatch:
+  schedule:
+    - cron: '23 4 * * 1'
+
+permissions:
+  contents: write
 
 jobs:
   build:
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: app-src
     steps:
-      - name: Code holen
+      - name: Eigenen Fork holen
         uses: actions/checkout@v5
         with:
+          path: fork
+
+      - name: Aktuellen Artemis-Noir-Code von 7tg holen
+        uses: actions/checkout@v5
+        with:
+          repository: 7tg/artemis-noir
+          ref: moonlight-noir
           submodules: recursive
+          path: app-src
+
+      - name: Pruefen, ob es etwas Neues gibt
+        id: check
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          SHORT=$(git rev-parse --short=7 HEAD)
+          WF=$(sha256sum ../fork/.github/workflows/build.yml | cut -c1-7)
+          KEY="$SHORT$WF"
+          echo "key=$KEY" >> "$GITHUB_OUTPUT"
+          if [ "${{ github.event_name }}" = "schedule" ] && \
+             gh release list --repo "${{ github.repository }}" --limit 100 --json tagName -q '.[].tagName' | grep -q -- "-$KEY\$"; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            echo "Nichts Neues bei 7tg und keine Aenderung am Workflow - kein Bau noetig."
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Scheduler aktiv halten
+        if: github.event_name == 'schedule'
+        working-directory: fork
+        run: |
+          LAST=$(git log -1 --format=%ct)
+          NOW=$(date +%s)
+          if [ $(( (NOW - LAST) / 86400 )) -gt 40 ]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git commit --allow-empty -m "Keepalive fuer die woechentliche Pruefung"
+            git push
+          fi
 
       - name: Java 17
+        if: steps.check.outputs.skip != 'true'
         uses: actions/setup-java@v5
         with:
           distribution: temurin
           java-version: '17'
 
       - name: SDK-Plattform und NDK installieren
+        if: steps.check.outputs.skip != 'true'
         run: |
           SDKM="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
-          echo "ANDROID_HOME=$ANDROID_HOME"
           yes | "$SDKM" --licenses > /dev/null || true
           "$SDKM" "platforms;android-37" "ndk;29.0.14206865" > /dev/null || true
 
       - name: Scroll-Fix einbauen
+        if: steps.check.outputs.skip != 'true'
         run: |
           cat > /tmp/apply_scroll_fix.py <<'PYEOF'
           import re, sys
@@ -88,6 +140,7 @@ jobs:
           python3 /tmp/apply_scroll_fix.py
 
       - name: Maus-Empfindlichkeit einbauen
+        if: steps.check.outputs.skip != 'true'
         run: |
           cat > /tmp/apply_speed_fix.py <<'PYEOF'
           import re, sys
@@ -133,16 +186,206 @@ jobs:
           PYEOF
           python3 /tmp/apply_speed_fix.py
 
-      - name: App-Namen setzen
-        run: sed -i 's/"Diana/"Artemis Scrollfix/g' app/build.gradle && grep -n "Artemis Scrollfix" app/build.gradle
+      - name: Scroll-Schwung einbauen
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          cat > /tmp/apply_momentum_fix.py <<'PYEOF'
+          import re, sys
+          
+          def edit(path, old, new, label):
+              src = open(path, encoding="utf-8").read()
+              if src.count(old) != 1:
+                  sys.exit(f"Momentum-Fix: {label} {src.count(old)}x gefunden statt 1x")
+              open(path, "w", encoding="utf-8").write(src.replace(old, new))
+          
+          # 1) Einstellung im Menue
+          edit("app/src/main/res/xml/preferences.xml",
+          '''        <CheckBoxPreference
+                      android:defaultValue="false"
+                      android:key="checkbox_trackpad_drag_drop_vibration"''',
+          '''        <CheckBoxPreference
+                      android:defaultValue="true"
+                      android:key="checkbox_touchpad_scroll_momentum"
+                      android:summary="@string/summary_touchpad_scroll_momentum"
+                      android:title="@string/title_touchpad_scroll_momentum"
+                      app:iconSpaceReserved="false" />
+                  <CheckBoxPreference
+                      android:defaultValue="false"
+                      android:key="checkbox_trackpad_drag_drop_vibration"''', "preferences.xml-Anker")
+          
+          # 2) Texte (Englisch + Deutsch)
+          edit("app/src/main/res/values/strings.xml", "</resources>",
+          '''    <string name="title_touchpad_scroll_momentum">Touchpad scroll momentum</string>
+              <string name="summary_touchpad_scroll_momentum">Keep scrolling with momentum after a fast two-finger swipe on a touchpad (e.g. Book Cover Keyboard). Turn off for games that use the mouse wheel.</string>
+          </resources>''', "strings.xml-Ende")
+          de = "app/src/main/res/values-de/strings.xml"
+          edit(de, "</resources>",
+          '''    <string name="title_touchpad_scroll_momentum">Touchpad-Scroll-Schwung</string>
+              <string name="summary_touchpad_scroll_momentum">Nach schnellem Wischen mit zwei Fingern auf dem Touchpad (z. B. Book Cover Keyboard) mit Schwung weiterscrollen. Fuer Spiele mit Mausrad-Steuerung ausschalten.</string>
+          </resources>''', "values-de-Ende")
+          
+          # 3) Einstellung laden
+          pc = "app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java"
+          edit(pc, "    public boolean trackpadSwapAxis;\n",
+               "    public boolean trackpadSwapAxis;\n    public boolean touchpadScrollMomentum;\n", "Feld trackpadSwapAxis")
+          src = open(pc, encoding="utf-8").read()
+          m = re.search(r"\n([ \t]*)config\.trackpadSwapAxis = prefs\.getBoolean\([^\n]*\);\n", src)
+          if not m:
+              sys.exit("Momentum-Fix: Laden von trackpadSwapAxis nicht gefunden")
+          ins = m.group(0) + m.group(1) + 'config.touchpadScrollMomentum = prefs.getBoolean("checkbox_touchpad_scroll_momentum", true);\n'
+          src = src.replace(m.group(0), ins, 1)
+          open(pc, "w", encoding="utf-8").write(src)
+          
+          # 4) Schwung-Logik in Game.java (setzt den Scroll-Fix voraus)
+          g = "app/src/main/java/com/limelight/Game.java"
+          edit(g, "    private int displayRotationQuarters;\n",
+          '''    private int displayRotationQuarters;
+          
+              // Touchpad scroll momentum (keeps scrolling after a fast two-finger swipe)
+              private static final long SCROLL_MOMENTUM_START_DELAY_MS = 60;
+              private static final long SCROLL_MOMENTUM_FRAME_MS = 16;
+              private static final float SCROLL_MOMENTUM_FRICTION = 0.93f;
+              private static final float SCROLL_MOMENTUM_MIN_SPEED = 0.01f; // notches per ms
+              private static final float SCROLL_MOMENTUM_MAX_SPEED = 0.6f;  // notches per ms
+              private final Handler scrollMomentumHandler = new Handler(Looper.getMainLooper());
+              private float scrollMomentumVX, scrollMomentumVY;
+              private float scrollMomentumRestX, scrollMomentumRestY;
+              private long lastTouchpadScrollTime;
+          
+              private void stopScrollMomentum() {
+                  scrollMomentumHandler.removeCallbacks(scrollMomentumStarter);
+                  scrollMomentumHandler.removeCallbacks(scrollMomentumFrame);
+              }
+          
+              private void trackScrollMomentum(float hScroll, float vScroll, long eventTime) {
+                  stopScrollMomentum();
+                  long dt = eventTime - lastTouchpadScrollTime;
+                  lastTouchpadScrollTime = eventTime;
+                  if (dt <= 0 || dt > 100) {
+                      dt = SCROLL_MOMENTUM_FRAME_MS;
+                      scrollMomentumVX = 0;
+                      scrollMomentumVY = 0;
+                  }
+                  float vx = hScroll / dt;
+                  float vy = vScroll / dt;
+                  scrollMomentumVX = scrollMomentumVX * 0.6f + vx * 0.4f;
+                  scrollMomentumVY = scrollMomentumVY * 0.6f + vy * 0.4f;
+                  if (prefConfig.touchpadScrollMomentum) {
+                      scrollMomentumHandler.postDelayed(scrollMomentumStarter, SCROLL_MOMENTUM_START_DELAY_MS);
+                  }
+              }
+          
+              private final Runnable scrollMomentumStarter = new Runnable() {
+                  @Override
+                  public void run() {
+                      float speed = (float) Math.sqrt(scrollMomentumVX * scrollMomentumVX + scrollMomentumVY * scrollMomentumVY);
+                      if (speed < SCROLL_MOMENTUM_MIN_SPEED) {
+                          return;
+                      }
+                      if (speed > SCROLL_MOMENTUM_MAX_SPEED) {
+                          scrollMomentumVX *= SCROLL_MOMENTUM_MAX_SPEED / speed;
+                          scrollMomentumVY *= SCROLL_MOMENTUM_MAX_SPEED / speed;
+                      }
+                      scrollMomentumRestX = 0;
+                      scrollMomentumRestY = 0;
+                      scrollMomentumHandler.post(scrollMomentumFrame);
+                  }
+              };
+          
+              private final Runnable scrollMomentumFrame = new Runnable() {
+                  @Override
+                  public void run() {
+                      if (conn == null) {
+                          return;
+                      }
+                      scrollMomentumRestX += scrollMomentumVX * SCROLL_MOMENTUM_FRAME_MS * 120;
+                      scrollMomentumRestY += scrollMomentumVY * SCROLL_MOMENTUM_FRAME_MS * 120;
+                      short sendX = (short) scrollMomentumRestX;
+                      short sendY = (short) scrollMomentumRestY;
+                      scrollMomentumRestX -= sendX;
+                      scrollMomentumRestY -= sendY;
+                      if (sendY != 0) conn.sendMouseHighResScroll(sendY);
+                      if (sendX != 0) conn.sendMouseHighResHScroll(sendX);
+          
+                      scrollMomentumVX *= SCROLL_MOMENTUM_FRICTION;
+                      scrollMomentumVY *= SCROLL_MOMENTUM_FRICTION;
+                      float speed = (float) Math.sqrt(scrollMomentumVX * scrollMomentumVX + scrollMomentumVY * scrollMomentumVY);
+                      if (speed * SCROLL_MOMENTUM_FRAME_MS * 120 >= 1.0f) {
+                          scrollMomentumHandler.postDelayed(this, SCROLL_MOMENTUM_FRAME_MS);
+                      }
+                  }
+              };
+          ''', "Feld displayRotationQuarters")
+          
+          edit(g, "                    // Send the vertical and horizontal scroll packets\n",
+          '''                    if (scrollFromTouchpad) {
+                                  trackScrollMomentum(hScroll, vScroll, event.getEventTime());
+                              }
+          
+                              // Send the vertical and horizontal scroll packets
+          ''', "Scroll-Sendestelle (Scroll-Fix fehlt?)")
+          
+          # Schwung stoppen, sobald eine Maustaste gedrueckt wird
+          src = open(g, encoding="utf-8").read()
+          anchor = "                if ((changedButtons & MotionEvent.BUTTON_PRIMARY) != 0) {\n"
+          if src.count(anchor) < 1:
+              sys.exit("Momentum-Fix: Tasten-Anker nicht gefunden")
+          src = src.replace(anchor, "                if (changedButtons != 0) {\n                    stopScrollMomentum();\n                }\n\n" + anchor, 1)
+          open(g, "w", encoding="utf-8").write(src)
+          print("Momentum-Fix angewendet")
+          PYEOF
+          python3 /tmp/apply_momentum_fix.py
+
+      - name: App-Namen und Version setzen
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          sed -i 's/"Diana/"Artemis Scrollfix/g' app/build.gradle
+          BASE=$(grep -m1 'versionName' app/build.gradle | sed -E 's/.*"([^"]+)".*/\1/')
+          CODE=$((1000 + ${{ github.run_number }}))
+          NAME="$BASE-scrollfix.${{ github.run_number }}"
+          sed -i -E "s/versionName \"[^\"]+\"/versionName \"$NAME\"/" app/build.gradle
+          sed -i -E "s/versionCode = [0-9]+/versionCode = $CODE/" app/build.gradle
+          grep -n 'versionName\|versionCode\|Artemis Scrollfix' app/build.gradle
+          echo "VERSION_NAME=$NAME" >> "$GITHUB_ENV"
+          echo "TAG=v$NAME-${{ steps.check.outputs.key }}" >> "$GITHUB_ENV"
+
+      - name: Festen Signatur-Schluessel einrichten
+        if: steps.check.outputs.skip != 'true'
+        env:
+          KEYSTORE_B64: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          if [ -z "$KEYSTORE_B64" ]; then
+            echo "Secret DEBUG_KEYSTORE_B64 fehlt - ohne festen Schluessel funktionieren keine Updates."
+            exit 1
+          fi
+          mkdir -p "$HOME/.android"
+          echo "$KEYSTORE_B64" | base64 -d > "$HOME/.android/debug.keystore"
+          echo "ANDROID_USER_HOME=$HOME/.android" >> "$GITHUB_ENV"
 
       - name: App bauen
+        if: steps.check.outputs.skip != 'true'
         run: |
           chmod +x gradlew
           ./gradlew assembleNonRoot_gameDebug --no-daemon --stacktrace
 
-      - name: APK hochladen
-        uses: actions/upload-artifact@v4
-        with:
-          name: Artemis-Scrollfix
-          path: app/build/outputs/apk/**/*.apk
+      - name: Signatur pruefen
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          APK=$(ls app/build/outputs/apk/nonRoot_game/debug/*arm64-v8a*.apk)
+          EXPECTED=$(keytool -list -v -keystore "$HOME/.android/debug.keystore" -storepass android -alias androiddebugkey | grep 'SHA256:' | head -1 | sed 's/.*SHA256: *//; s/://g' | tr 'A-F' 'a-f')
+          APKSIGNER=$(ls "$ANDROID_HOME"/build-tools/*/apksigner | sort -V | tail -1)
+          ACTUAL=$("$APKSIGNER" verify --print-certs "$APK" | grep -m1 'SHA-256 digest' | sed 's/.*: *//')
+          echo "Erwartet: $EXPECTED"
+          echo "APK:      $ACTUAL"
+          [ "$EXPECTED" = "$ACTUAL" ] || { echo "APK ist nicht mit dem festen Schluessel signiert"; exit 1; }
+          cp "$APK" "../artemis-scrollfix-$VERSION_NAME-arm64-v8a.apk"
+
+      - name: Release veroeffentlichen
+        if: steps.check.outputs.skip != 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$TAG" "../artemis-scrollfix-$VERSION_NAME-arm64-v8a.apk" \
+            --repo "${{ github.repository }}" \
+            --title "Artemis Scrollfix $VERSION_NAME" \
+            --notes "Artemis Noir von 7tg (Stand $(git rev-parse --short=7 HEAD)) mit Touchpad-Scroll-Fix, Maus-Empfindlichkeit und Scroll-Schwung."
