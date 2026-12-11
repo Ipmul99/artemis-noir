@@ -395,6 +395,74 @@ jobs:
           PYEOF
           python3 /tmp/apply_mouse_rotation_fix.py
 
+      - name: S-Pen-Taste als Radierer
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          cat > /tmp/apply_spen_eraser_fix.py <<'PYEOF'
+          import re, sys
+          
+          def edit(path, old, new, label):
+              src = open(path, encoding="utf-8").read()
+              if src.count(old) != 1:
+                  sys.exit(f"Radierer-Fix: {label} {src.count(old)}x gefunden statt 1x")
+              open(path, "w", encoding="utf-8").write(src.replace(old, new))
+          
+          # 1) Einstellung im Menue
+          edit("app/src/main/res/xml/preferences.xml",
+          '''        <CheckBoxPreference
+                      android:defaultValue="false"
+                      android:key="checkbox_trackpad_drag_drop_vibration"''',
+          '''        <CheckBoxPreference
+                      android:defaultValue="true"
+                      android:key="checkbox_spen_button_eraser"
+                      android:summary="@string/summary_spen_button_eraser"
+                      android:title="@string/title_spen_button_eraser"
+                      app:iconSpaceReserved="false" />
+                  <CheckBoxPreference
+                      android:defaultValue="false"
+                      android:key="checkbox_trackpad_drag_drop_vibration"''', "preferences.xml-Anker")
+          
+          # 2) Texte (Englisch + Deutsch)
+          edit("app/src/main/res/values/strings.xml", "</resources>",
+          '''    <string name="title_spen_button_eraser">S Pen button as eraser</string>
+              <string name="summary_spen_button_eraser">Hold the stylus side button to erase (e.g. in OneNote) instead of right click / lasso select. Needs pen support on the host (Apollo).</string>
+          </resources>''', "strings.xml-Ende")
+          edit("app/src/main/res/values-de/strings.xml", "</resources>",
+          '''    <string name="title_spen_button_eraser">S-Pen-Taste als Radierer</string>
+              <string name="summary_spen_button_eraser">Mit gedr&#252;ckter Seitentaste am Stift radieren (z. B. in OneNote) statt Rechtsklick bzw. Lasso-Auswahl. Ben&#246;tigt Stift-Unterst&#252;tzung am PC (Apollo).</string>
+          </resources>''', "values-de-Ende")
+          
+          # 3) Einstellung laden
+          pc = "app/src/main/java/com/limelight/preferences/PreferenceConfiguration.java"
+          edit(pc, "    public boolean trackpadSwapAxis;\n",
+               "    public boolean trackpadSwapAxis;\n    public boolean spenButtonEraser;\n", "Feld trackpadSwapAxis")
+          src = open(pc, encoding="utf-8").read()
+          m = re.search(r"\n([ \t]*)config\.trackpadSwapAxis = prefs\.getBoolean\([^\n]*\);\n", src)
+          if not m:
+              sys.exit("Radierer-Fix: Laden von trackpadSwapAxis nicht gefunden")
+          ins = m.group(0) + m.group(1) + 'config.spenButtonEraser = prefs.getBoolean("checkbox_spen_button_eraser", true);\n'
+          src = src.replace(m.group(0), ins, 1)
+          open(pc, "w", encoding="utf-8").write(src)
+          
+          # 4) Stift-Events: Seitentaste gedrueckt -> als Radierer statt als Barrel-Taste senden
+          g = "app/src/main/java/com/limelight/Game.java"
+          old = '''        if ((event.getButtonState() & MotionEvent.BUTTON_STYLUS_SECONDARY) != 0) {
+                      penButtons |= MoonBridge.LI_PEN_BUTTON_SECONDARY;
+                  }
+          '''
+          edit(g, old, old + '''
+                  // S Pen side button as eraser: Windows treats the barrel button as right click
+                  // (OneNote: lasso select), so send the stroke with the eraser tool instead.
+                  if (prefConfig.spenButtonEraser && toolType == MoonBridge.LI_TOOL_TYPE_PEN &&
+                          (penButtons & MoonBridge.LI_PEN_BUTTON_PRIMARY) != 0) {
+                      toolType = MoonBridge.LI_TOOL_TYPE_ERASER;
+                      penButtons &= ~MoonBridge.LI_PEN_BUTTON_PRIMARY;
+                  }
+          ''', "Stift-Tasten in sendPenEventForPointer")
+          print("Radierer-Fix angewendet")
+          PYEOF
+          python3 /tmp/apply_spen_eraser_fix.py
+
       - name: App-Namen und Version setzen
         if: steps.check.outputs.skip != 'true'
         run: |
