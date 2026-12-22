@@ -463,6 +463,177 @@ jobs:
           PYEOF
           python3 /tmp/apply_spen_eraser_fix.py
 
+      - name: Light Mode einbauen
+        if: steps.check.outputs.skip != 'true'
+        run: |
+          cat > /tmp/apply_light_mode.py <<'PYEOF'
+          import os, re, sys
+          
+          def rd(p):
+              return open(p, encoding="utf-8").read()
+          
+          def wr(p, s):
+              open(p, "w", encoding="utf-8").write(s)
+          
+          def edit(path, old, new, label, count=1):
+              src = rd(path)
+              n = src.count(old)
+              if n != count:
+                  sys.exit(f"Light-Mode: {label} {n}x gefunden statt {count}x")
+              wr(path, src.replace(old, new))
+          
+          R = "app/src/main/res/"
+          J = "app/src/main/java/com/limelight/"
+          
+          # 1) Farben fuer hell (values) und dunkel (values-night)
+          edit(R + "values/colors.xml", "</resources>",
+          '''    <color name="app_background">#F4F4F6</color>
+              <color name="app_icon">#2B2B2E</color>
+              <color name="app_text_primary">#1A1A1A</color>
+              <color name="app_text_secondary">#55555A</color>
+              <bool name="app_light_bars">true</bool>
+          </resources>''', "colors.xml-Ende")
+          if os.path.exists(R + "values-night/colors.xml"):
+              sys.exit("Light-Mode: values-night/colors.xml gibt es schon")
+          os.makedirs(R + "values-night", exist_ok=True)
+          wr(R + "values-night/colors.xml", '''<?xml version="1.0" encoding="utf-8"?>
+          <resources>
+              <color name="app_background">#1A1A1A</color>
+              <color name="app_icon">#FFFFFF</color>
+              <color name="app_text_primary">#FFFFFF</color>
+              <color name="app_text_secondary">#CCCCCC</color>
+              <bool name="app_light_bars">false</bool>
+          </resources>
+          ''')
+          
+          # 2) Themes auf DayNight umstellen
+          st = R + "values/styles.xml"
+          edit(st, '<style name="AppBaseTheme" parent="Theme.MaterialComponents.NoActionBar">',
+                   '<style name="AppBaseTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">', "AppBaseTheme values")
+          edit(st, ">#1A1A1A</item>", ">@color/app_background</item>", "AppTheme-Farben", count=4)
+          edit(st, '<style name="SettingsTheme" parent="Theme.AppCompat.NoActionBar">',
+                   '<style name="SettingsTheme" parent="Theme.AppCompat.DayNight.NoActionBar">', "SettingsTheme")
+          for v in ("values-v14", "values-v21"):
+              edit(R + v + "/styles.xml", '<style name="AppBaseTheme" parent="Theme.MaterialComponents.NoActionBar">',
+                   '<style name="AppBaseTheme" parent="Theme.MaterialComponents.DayNight.NoActionBar">', "AppBaseTheme " + v)
+          edit(R + "values-v29/styles.xml", '<style name="AppBaseTheme" parent="Theme.Material3.Dark.NoActionBar">\n',
+          '''<style name="AppBaseTheme" parent="Theme.Material3.DayNight.NoActionBar">
+                  <item name="android:windowLightStatusBar">@bool/app_light_bars</item>
+                  <item name="android:windowLightNavigationBar">@bool/app_light_bars</item>
+          ''', "AppBaseTheme v29")
+          
+          # 3) Feste dunkle Hintergruende und Textfarben
+          for f in ("layout/activity_pc_view.xml", "layout-land/activity_pc_view.xml", "layout/activity_add_computer_manually.xml"):
+              edit(R + f, 'android:background="#1A1A1A"', 'android:background="@color/app_background"', f)
+          for f in ("layout/activity_profiles.xml", "layout/row_profile.xml"):
+              src = rd(R + f)
+              new = src.replace('android:textColor="#FFFFFF"', 'android:textColor="@color/app_text_primary"')
+              new = new.replace('android:textColor="#CCCCCC"', 'android:textColor="@color/app_text_secondary"')
+              if new == src or "#FFFFFF" in new or "#CCCCCC" in new:
+                  sys.exit("Light-Mode: Textfarben in " + f + " nicht wie erwartet")
+              wr(R + f, new)
+          
+          # 4) Weisse Symbole der Oberflaeche einfaerben (Spiel-Overlay bleibt dunkel, siehe 7)
+          for ic in ("ic_settings", "ic_help", "ic_add", "ic_add_base", "ic_edit", "ic_delete", "ic_check",
+                     "ic_language", "ic_computer", "ic_pc_offline", "ic_lock"):
+              p = R + "drawable/" + ic + ".xml"
+              src = rd(p)
+              new = re.sub(r'(android:(?:fillColor|tint)=)"(?:#[Ff]{6}|@android:color/white)"', r'\1"@color/app_icon"', src)
+              if new == src:
+                  sys.exit("Light-Mode: keine weisse Farbe in " + ic)
+              wr(p, new)
+          edit(R + "drawable/list_view_unselected.xml", 'android:color="#ffffff"', 'android:color="@color/app_icon"', "list_view_unselected")
+          
+          # 5) Einstellung im Menue (Benutzeroberflaeche)
+          cat = '''    <PreferenceCategory
+                  android:key="category_ui_settings"
+                  android:title="@string/category_ui_settings"
+                  app:initialExpandedChildrenCount="3"
+                  app:iconSpaceReserved="false">
+          '''
+          edit(R + "xml/preferences.xml", cat, cat + '''        <ListPreference
+                      android:defaultValue="dark"
+                      android:entries="@array/app_theme_names"
+                      android:entryValues="@array/app_theme_values"
+                      android:key="list_app_theme"
+                      android:title="@string/title_app_theme"
+                      app:useSimpleSummaryProvider="true"
+                      app:iconSpaceReserved="false" />
+          ''', "UI-Kategorie")
+          edit(R + "values/strings.xml", "</resources>",
+          '''    <string name="title_app_theme">App theme</string>
+              <string-array name="app_theme_names">
+                  <item>Dark</item>
+                  <item>Light</item>
+                  <item>Follow system</item>
+              </string-array>
+              <string-array name="app_theme_values" translatable="false">
+                  <item>dark</item>
+                  <item>light</item>
+                  <item>system</item>
+              </string-array>
+          </resources>''', "strings.xml-Ende")
+          edit(R + "values-de/strings.xml", "</resources>",
+          '''    <string name="title_app_theme">Design</string>
+              <string-array name="app_theme_names">
+                  <item>Dunkel</item>
+                  <item>Hell</item>
+                  <item>Wie System</item>
+              </string-array>
+          </resources>''', "values-de-Ende")
+          
+          # 6) Modus beim Start und bei jeder Aenderung anwenden
+          app = J + "ArtemisApplication.java"
+          edit(app, "public class ArtemisApplication extends Application {\n",
+          '''public class ArtemisApplication extends Application {
+              // Kept in a field because SharedPreferences only holds listeners weakly
+              private static android.content.SharedPreferences.OnSharedPreferenceChangeListener appThemeListener;
+          
+              public static void applyAppTheme(String value) {
+                  int mode;
+                  if ("light".equals(value)) {
+                      mode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_NO;
+                  } else if ("system".equals(value)) {
+                      mode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_FOLLOW_SYSTEM;
+                  } else {
+                      mode = androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES;
+                  }
+                  if (androidx.appcompat.app.AppCompatDelegate.getDefaultNightMode() != mode) {
+                      androidx.appcompat.app.AppCompatDelegate.setDefaultNightMode(mode);
+                  }
+              }
+          
+          ''', "Klasse ArtemisApplication")
+          edit(app, "        super.onCreate();\n",
+          '''        super.onCreate();
+          
+                  android.content.SharedPreferences themePrefs =
+                          androidx.preference.PreferenceManager.getDefaultSharedPreferences(this);
+                  applyAppTheme(themePrefs.getString("list_app_theme", "dark"));
+                  appThemeListener = new android.content.SharedPreferences.OnSharedPreferenceChangeListener() {
+                      @Override
+                      public void onSharedPreferenceChanged(android.content.SharedPreferences prefs, String key) {
+                          if ("list_app_theme".equals(key)) {
+                              applyAppTheme(prefs.getString(key, "dark"));
+                          }
+                      }
+                  };
+                  themePrefs.registerOnSharedPreferenceChangeListener(appThemeListener);
+          ''', "onCreate ArtemisApplication")
+          
+          # 7) Stream und Steuer-Overlay bleiben immer dunkel
+          force = '''        // Stream screen and its overlays always stay dark
+                  getDelegate().setLocalNightMode(androidx.appcompat.app.AppCompatDelegate.MODE_NIGHT_YES);
+          '''
+          for f, nxt in (("Game.java", "timerHandler"), ("utils/ExternalDisplayControlActivity.java", "prefConfig")):
+              old = "    protected void onCreate(Bundle savedInstanceState) {\n        super.onCreate(savedInstanceState);\n\n        instance = this;\n        " + nxt
+              new = "    protected void onCreate(Bundle savedInstanceState) {\n" + force + "        super.onCreate(savedInstanceState);\n\n        instance = this;\n        " + nxt
+              edit(J + f, old, new, "onCreate " + f)
+          
+          print("Light-Mode angewendet")
+          PYEOF
+          python3 /tmp/apply_light_mode.py
+
       - name: App-Namen und Version setzen
         if: steps.check.outputs.skip != 'true'
         run: |
